@@ -61,7 +61,7 @@ func (tk *AnchorKey) Encode() EncodedKey {
 
 	res := fp
 	res |= fa << 9
-	res |= dt << 23
+	res |= dt << 18
 	return EncodedKey(res)
 }
 
