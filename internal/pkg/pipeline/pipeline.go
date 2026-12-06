@@ -109,6 +109,37 @@ func (p *Pipeline) Process(path string) (*Result, error) {
 	}, nil
 }
 
+// ProcessChunks analyses consecutive WAV chunks as one continuous recording.
+// The chunk lengths may vary; the fixed spectrogram frame grid and the global
+// timeline are preserved across chunk boundaries.
+func (p *Pipeline) ProcessChunks(chunks []dsp.ChunkFile) (*Result, error) {
+	partial, err := p.readChunks(chunks)
+	if err != nil {
+		return nil, err
+	}
+
+	var id uint32
+	songFpr := p.fpr.Fingerprint(id, partial.cMap)
+
+	path := ""
+	for i, chunk := range chunks {
+		if i > 0 {
+			path += ","
+		}
+		path += chunk.Path
+	}
+
+	log.Infof("sucessfully loaded %d chunks into the database", len(chunks))
+	return &Result{
+		Path:         path,
+		CMap:         partial.cMap,
+		SongID:       id,
+		SamplingRate: partial.samplingRate,
+		Spectrogram:  partial.spectrogram,
+		Fingerprint:  songFpr,
+	}, nil
+}
+
 type partialResult struct {
 	cMap         []model.ConstellationPoint
 	samplingRate float64
@@ -128,6 +159,21 @@ func (p *Pipeline) read(path string) (*partialResult, error) {
 	}
 
 	cMap := p.s.ConstellationMap(spec, spr)
+
+	return &partialResult{
+		cMap:         cMap,
+		samplingRate: spr,
+		spectrogram:  spec,
+	}, nil
+}
+
+func (p *Pipeline) readChunks(chunks []dsp.ChunkFile) (*partialResult, error) {
+	spec, spr, startTime, err := p.s.SpectrogramChunkFiles(chunks)
+	if err != nil {
+		return nil, errors.Wrap(err, "error generating spectrogram from chunks")
+	}
+
+	cMap := p.s.ConstellationMapWithOffset(spec, spr, startTime)
 
 	return &partialResult{
 		cMap:         cMap,

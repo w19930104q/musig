@@ -1,7 +1,9 @@
 package sound
 
 import (
+	"encoding/binary"
 	"io"
+	"math"
 
 	"github.com/gordonklaus/portaudio"
 	"github.com/pkg/errors"
@@ -66,6 +68,82 @@ func (r *WAVReader) Read(dst []float64) (int, error) {
 	}
 
 	return size, nil
+}
+
+// readPCMFrame decodes one little-endian PCM sample. It mirrors the integer
+// conversion used by go-wav's Sample decoder while retaining partial frames.
+func decodePCMSample(raw []byte, bitsPerSample uint16) int {
+	var value uint32
+	for i := 0; i < int(bitsPerSample)/8 && i < len(raw); i++ {
+		value |= uint32(raw[i]) << uint(8*i)
+	}
+
+	switch bitsPerSample {
+	case 8:
+		return int(value)
+	case 16:
+		return int(int16(value))
+	case 32:
+		return int(int32(value))
+	default:
+		msb := uint32(1 << (bitsPerSample - 1))
+		if value >= msb {
+			return int((1 << bitsPerSample) - uint(value))
+		}
+		return int(value)
+	}
+}
+
+// ReadFrames reads up to len(dst) mono frames. Unlike the high-level
+// Sample decoder, it preserves a final partial WAV frame when a chunk ends in
+// the middle of a fixed analysis block.
+func (r *WAVReader) ReadFrames(dst []float64) (int, error) {
+	if len(dst) == 0 {
+		return 0, nil
+	}
+
+	format, err := r.wr.Format()
+	if err != nil {
+		return 0, errors.Wrap(err, "could not get wav format")
+	}
+
+	frameBytes := int(format.BlockAlign)
+	if frameBytes <= 0 {
+		return 0, errors.New("invalid WAV block alignment")
+	}
+
+	raw := make([]byte, len(dst)*frameBytes)
+	n, err := r.wr.Read(raw)
+	if err != nil && err != io.EOF {
+		return 0, errors.Wrap(err, "could not read WAV samples")
+	}
+
+	frames := n / frameBytes
+	channels := int(format.NumChannels)
+	bytesPerSample := int(format.BitsPerSample) / 8
+	for frame := 0; frame < frames && frame < len(dst); frame++ {
+		base := frame * frameBytes
+		if format.AudioFormat == wav.AudioFormatIEEEFloat && format.BitsPerSample == 32 {
+			bits := binary.LittleEndian.Uint32(raw[base : base+4])
+			dst[frame] = float64(math.MaxInt32) * float64(math.Float32frombits(bits))
+			if r.isStereo && channels >= 2 {
+				bitsRight := binary.LittleEndian.Uint32(raw[base+4 : base+8])
+				dst[frame] = (dst[frame] + float64(math.MaxInt32)*float64(math.Float32frombits(bitsRight))) / 2
+			}
+			continue
+		}
+
+		left := decodePCMSample(raw[base:base+bytesPerSample], format.BitsPerSample)
+		if r.isStereo && channels >= 2 {
+			rightOffset := base + bytesPerSample
+			right := decodePCMSample(raw[rightOffset:rightOffset+bytesPerSample], format.BitsPerSample)
+			dst[frame] = float64(left+right) / 2
+		} else {
+			dst[frame] = float64(left)
+		}
+	}
+
+	return frames, err
 }
 
 // SampleRate returns the sample rate for the given reader

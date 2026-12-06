@@ -30,7 +30,7 @@ func NewSpectrogrammer(dsRatio, maxFreq, binSize float64, windowing bool) *Spect
 		binSize: binSize,
 		// TODO stop hardcoding this
 		thresholdCoefficient: 1,
-		windowing: windowing,
+		windowing:            windowing,
 	}
 }
 
@@ -45,6 +45,13 @@ func (s *Spectrogrammer) Spectrogram(file *os.File) ([][]float64, float64, error
 		return nil, 0, errors.Wrap(err, "error reading wav")
 	}
 
+	return s.SpectrogramReader(reader)
+}
+
+// SpectrogramReader reads PCM samples from reader and computes the same
+// spectrogram as Spectrogram for a WAV file. It is the shared analysis path
+// used by whole files and continuous chunk streams.
+func (s *Spectrogrammer) SpectrogramReader(reader sound.Reader) ([][]float64, float64, error) {
 	spr := reader.SampleRate()
 	lp := NewLPFilter(s.maxFreq, spr)
 	var matrix [][]float64
@@ -85,6 +92,13 @@ func (s *Spectrogrammer) Spectrogram(file *os.File) ([][]float64, float64, error
 // If two time-frequency points have the same time, the time-frequency point with the lowest frequency is before the other one.
 // If a time time-frequency point has a lower time than another point one then it is before.
 func (s *Spectrogrammer) ConstellationMap(spec [][]float64, sampleRate float64) []model.ConstellationPoint {
+	return s.ConstellationMapWithOffset(spec, sampleRate, 0)
+}
+
+// ConstellationMapWithOffset behaves like ConstellationMap but adds startTime
+// to every time coordinate. Use it when spec was produced from a stream that
+// starts at a known offset in the original recording.
+func (s *Spectrogrammer) ConstellationMapWithOffset(spec [][]float64, sampleRate, startTime float64) []model.ConstellationPoint {
 	// For each 512-sized bins create logarithmic bands
 	// [0, 10], [10, 20], [20, 40], [40, 80], [80, 160], [160, 511]
 	bands := [][]int{{0, 10}, {10, 20}, {20, 40}, {40, 80}, {80, 160}, {160, 512}}
@@ -114,7 +128,7 @@ func (s *Spectrogrammer) ConstellationMap(spec [][]float64, sampleRate float64) 
 		indices := stats.ArgAbove(avg*s.thresholdCoefficient, maxs)
 
 		// Register the frequencies we kept and their time of apparition
-		time := timeStep * float64(t)
+		time := startTime + timeStep*float64(t)
 
 		for _, idx := range indices {
 			res = append(res, model.ConstellationPoint{Time: time, Freq: freqs[idx]})
